@@ -89,36 +89,80 @@ class ShowForumTest extends TestCase
         $this->assertSame(['2' => 2, '3' => 1], $json['data']['attributes']['fof-top-posters-widget.topPosterRawCounts']);
     }
 
-    #[Test]
-    public function top_posters_relationship_is_empty_by_default()
+    /** @return string[] */
+    private function topPosterIds(?int $actorId): array
     {
-        // prefer_data_with_initial_load defaults to false
-        $response = $this->send($this->request('GET', '/api', ['authenticatedAs' => 1]));
+        $response = $this->send($this->request('GET', '/api', $actorId ? ['authenticatedAs' => $actorId] : []));
 
         $this->assertEquals(200, $response->getStatusCode());
 
         $json = json_decode($response->getBody()->getContents(), true);
 
-        $this->assertEmpty(Arr::get($json, 'data.relationships.topPosters.data'));
+        return Arr::pluck(Arr::get($json, 'data.relationships.topPosters.data', []), 'id');
     }
 
     #[Test]
-    public function top_posters_relationship_is_populated_when_setting_enabled()
+    public function top_posters_are_sent_with_the_forum()
+    {
+        $this->assertEqualsCanonicalizing(['2', '3'], $this->topPosterIds(1));
+    }
+
+    #[Test]
+    public function top_posters_are_not_sent_to_those_who_cannot_search_users()
+    {
+        $this->assertSame([], $this->topPosterIds(null));
+    }
+
+    #[Test]
+    public function preferring_initial_data_sends_top_posters_to_those_who_cannot_search_users()
     {
         $this->setting('fof-forum-widgets-core.prefer_data_with_initial_load', '1');
 
+        $this->assertEqualsCanonicalizing(['2', '3'], $this->topPosterIds(null));
+    }
+
+    #[Test]
+    public function preferring_initial_data_does_not_bypass_user_visibility()
+    {
+        $this->setting('fof-forum-widgets-core.prefer_data_with_initial_load', '1');
+        $this->database()->table('group_permission')->where('permission', 'viewForum')->delete();
+
+        $this->assertSame([], $this->topPosterIds(null));
+        $this->assertSame(['2'], $this->topPosterIds(2));
+    }
+
+    #[Test]
+    public function top_posters_come_with_their_groups_without_a_query_for_each()
+    {
+        $users = $posts = $memberships = [];
+
+        foreach (range(11, 15) as $id) {
+            $users[] = ['id' => $id, 'username' => "poster$id", 'email' => "poster$id@machine.local", 'is_email_confirmed' => 1];
+            $memberships[] = ['user_id' => $id, 'group_id' => Group::MODERATOR_ID];
+
+            foreach (range(1, 3) as $n) {
+                $posts[] = ['id' => $id * 10 + $n, 'discussion_id' => 1, 'user_id' => $id, 'type' => 'comment', 'content' => '<t><p>a</p></t>', 'created_at' => Carbon::now()->subWeek()];
+            }
+        }
+
+        $this->prepareDatabase([User::class => $users, Post::class => $posts, 'group_user' => $memberships]);
+
+        $this->database()->enableQueryLog();
         $response = $this->send($this->request('GET', '/api', ['authenticatedAs' => 1]));
+        $queries = Arr::pluck($this->database()->getQueryLog(), 'query');
 
-        $this->assertEquals(200, $response->getStatusCode());
+        $included = Arr::where(
+            json_decode($response->getBody()->getContents(), true)['included'],
+            fn (array $resource) => $resource['type'] === 'users' && $resource['id'] >= 11
+        );
 
-        $json = json_decode($response->getBody()->getContents(), true);
+        $this->assertCount(5, $included);
+        foreach ($included as $user) {
+            $this->assertSame([(string) Group::MODERATOR_ID], Arr::pluck($user['relationships']['groups']['data'], 'id'));
+        }
 
-        $included = Arr::get($json, 'data.relationships.topPosters.data', []);
-        $this->assertNotEmpty($included);
-
-        $ids = Arr::pluck($included, 'id');
-        $this->assertContains('2', $ids);
-        $this->assertContains('3', $ids);
+        // One for the actor's groups, one for those of every top poster.
+        $this->assertCount(2, Arr::where($queries, fn (string $sql) => str_contains($sql, 'group_user') && ! str_contains($sql, 'not in')));
     }
 
     #[Test]

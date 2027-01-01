@@ -3,6 +3,7 @@
   // `include` and `files` replace the base config's, so its global typings are listed again.
   "include": [
     "tests/**/*",
+    "src/@types/**/*",
     "../vendor/flarum/core/js/dist-typings/@types/**/*",
     "../vendor/fof/forum-widgets-core/js/dist-typings/@types/**/*"
   ],

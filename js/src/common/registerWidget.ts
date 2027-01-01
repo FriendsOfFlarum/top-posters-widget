@@ -8,12 +8,8 @@ export default function () {
     .add({
       key: 'topPosters',
       component: TopPostersWidget,
-      isDisabled: () => {
-        const loadWithInitialResponse = app.forum.attribute('fof-forum-widgets-core.preferDataWithInitialLoad');
-        const monthlyCounts = app.forum.attribute('fof-top-posters-widget.topPosterCounts');
-
-        return (!loadWithInitialResponse && !app.forum.attribute('canSearchUsers')) || !monthlyCounts || !Object.keys(monthlyCounts).length;
-      },
+      // The server sends nobody to those who may not see them.
+      isDisabled: () => !(app.forum.topPosters() || []).some(Boolean),
       isUnique: true,
       placement: 'end',
       position: 3,

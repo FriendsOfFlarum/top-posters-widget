@@ -8,6 +8,8 @@ import path from 'path';
 import mq from 'mithril-query';
 import app from 'flarum/forum/app';
 import TopPostersWidget from '../../../src/common/components/TopPostersWidget';
+import registerWidget from '../../../src/common/registerWidget';
+import Widgets from '../../stubs/forum-widgets-core/common/extend/Widgets';
 import forumExtenders from '../../../src/forum/extend';
 
 beforeAll(() => bootstrapForum());
@@ -21,20 +23,11 @@ describe('TopPostersWidget', () => {
 
     app.forum.pushData({
       attributes: {
-        'fof-forum-widgets-core.preferDataWithInitialLoad': true,
         'fof-top-posters-widget.topPosterCounts': Object.fromEntries(posters.map(({ id, label }) => [id, label])),
         'fof-top-posters-widget.topPosterRawCounts': Object.fromEntries(posters.map(({ id, count }) => [id, count])),
       },
       relationships: { topPosters: { data: posters.map(({ id }) => ({ type: 'users', id })) } },
     } as any);
-  };
-
-  /** Mounts the widget and redraws once, as Mithril would after `oncreate` starts the load. */
-  const mount = () => {
-    const widget = mq(TopPostersWidget as any, { state: {} });
-    widget.redraw();
-
-    return widget;
   };
 
   const names = (widget: any): string[] =>
@@ -62,58 +55,41 @@ describe('TopPostersWidget', () => {
         { id: '4', username: 'many', count: 999, label: '999' },
       ]);
 
-      const widget = mount();
+      const widget = mq(TopPostersWidget as any, { state: {} });
 
       expect(names(widget)).toEqual(['most', 'many', 'few']);
       expect(values(widget)).toEqual(['1.50K', '999', '5']);
     });
   });
 
-  describe('when the top posters have to be fetched', () => {
-    beforeEach(() => {
-      app.forum.pushData({ attributes: { 'fof-forum-widgets-core.preferDataWithInitialLoad': false } } as any);
-    });
-
+  describe('loading', () => {
     afterEach(() => jest.restoreAllMocks());
 
-    it('stops loading and says so when the request fails', async () => {
-      jest.spyOn(app.store, 'find').mockReturnValue(Promise.reject(new Error('Network error')) as any);
+    it('shows the members the forum came with at once, without requesting them', () => {
+      const find = jest.spyOn(app.store, 'find');
+      serve([{ id: '2', username: 'few', count: 5, label: '5' }]);
 
-      const widget = mount();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      widget.redraw();
+      const widget = mq(TopPostersWidget as any, { state: {} });
 
+      expect(names(widget)).toEqual(['few']);
       expect(widget).not.toHaveElement('.LoadingIndicator');
-      expect(widget).toContainRaw('Could not load the top posters.');
+      expect(find).not.toHaveBeenCalled();
     });
+  });
 
-    it('tries again the next time it is shown, since its state outlives the page', async () => {
-      const state = {};
-      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-      app.store.pushObject(makeUser({ id: '7', attributes: { username: 'back', displayName: 'back', slug: 'back' } }));
+  describe('visibility', () => {
+    it('is shown only when the server sent members', () => {
+      registerWidget();
+      const { isDisabled } = Widgets.registered[0];
 
-      jest.spyOn(app.store, 'find').mockReturnValueOnce(Promise.reject(new Error('Network error')) as any);
-      mq(TopPostersWidget as any, { state });
-      await settle();
+      serve([]);
+      expect(isDisabled()).toBe(true);
 
-      jest.spyOn(app.store, 'find').mockReturnValueOnce(Promise.resolve([app.store.getById('users', '7')]) as any);
-      const widget = mq(TopPostersWidget as any, { state });
-      await settle();
-      widget.redraw();
+      serve([{ id: '2', username: 'few', count: 5, label: '5' }]);
+      expect(isDisabled()).toBe(false);
 
-      expect(names(widget)).toEqual(['back']);
-      expect(widget).not.toContainRaw('Could not load the top posters.');
-    });
-
-    it('does not fetch again once it has loaded', async () => {
-      const state = {};
-      const find = jest.spyOn(app.store, 'find').mockReturnValue(Promise.resolve([]) as any);
-
-      mq(TopPostersWidget as any, { state });
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      mq(TopPostersWidget as any, { state });
-
-      expect(find).toHaveBeenCalledTimes(1);
+      app.forum.pushData({ relationships: { topPosters: { data: [{ type: 'users', id: '404' }] } } } as any);
+      expect(isDisabled()).toBe(true);
     });
   });
 });
